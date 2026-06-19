@@ -327,7 +327,7 @@ elif app_mode == "Smart Face Attendance":
                         last_matches = recognizer.get_face_embeddings(frame)
                         
                     # Process and draw overlays
-                    for box, encoding in last_matches:
+                    for box, encoding, _ in last_matches:
                         x1, y1, x2, y2 = box
                         
                         # Match face against DB
@@ -428,8 +428,13 @@ elif app_mode == "Smart Invigilator Proctoring":
                             time.sleep(0.5)
                             continue
                             
-                        # Estimate head pose
-                        pose_data, landmarks = proctor.estimate_head_pose(frame)
+                        # Estimate head pose using MTCNN landmarks if available
+                        h, w, _ = frame.shape
+                        matches = recognizer.get_face_embeddings(frame)
+                        face_landmarks = None
+                        if matches:
+                            face_landmarks = matches[0][2]
+                        pose_data, landmarks = proctor.estimate_head_pose(face_landmarks, w, h)
                         
                         # Update status (looks away logic)
                         status, violation_msg, duration = proctor.update_proctoring_status(
@@ -594,7 +599,7 @@ elif app_mode == "Register New Student":
                     elif len(matches) > 1:
                         st.error("Multiple faces detected! Please ensure only one person is in the frame.")
                     else:
-                        box, encoding = matches[0]
+                        box, encoding, _ = matches[0]
                         
                         try:
                             # Save face image to disk

@@ -1,29 +1,18 @@
 import cv2
 import numpy as np
-import mediapipe as mp
 import time
 from typing import Tuple, Dict, Any, Optional, List
 
 class ExamProctor:
     def __init__(self):
         """
-        Initialize MediaPipe Face Mesh for head pose and gaze estimation.
+        Initialize the MTCNN-based head pose estimator.
         """
-        self.mp_face_mesh = mp.solutions.face_mesh
-        # Initialize the Face Mesh model
-        self.face_mesh = self.mp_face_mesh.FaceMesh(
-            max_num_faces=1,
-            refine_landmarks=True,
-            min_detection_confidence=0.5,
-            min_tracking_confidence=0.5
-        )
-        
-        # 3D generic face model coordinates (standard values in mm)
+        # 3D generic face model coordinates for the 5 MTCNN landmarks (standard values in mm)
         self.model_points = np.array([
+            (-225.0, 170.0, -135.0),     # Left eye
+            (225.0, 170.0, -135.0),      # Right eye
             (0.0, 0.0, 0.0),             # Nose tip
-            (0.0, -330.0, -65.0),        # Chin
-            (-225.0, 170.0, -135.0),     # Left eye outer corner (from subject's perspective)
-            (225.0, 170.0, -135.0),      # Right eye outer corner
             (-150.0, -150.0, -125.0),    # Left mouth corner
             (150.0, -150.0, -125.0)      # Right mouth corner
         ], dtype="double")
@@ -37,40 +26,30 @@ class ExamProctor:
         self.total_look_away_time = 0.0
         self.total_no_face_time = 0.0
 
-    def estimate_head_pose(self, frame_bgr: np.ndarray) -> Tuple[Optional[Dict[str, float]], Optional[np.ndarray]]:
+    def estimate_head_pose(
+        self, 
+        landmarks_5: Optional[np.ndarray], 
+        w: int, 
+        h: int
+    ) -> Tuple[Optional[Dict[str, float]], Optional[np.ndarray]]:
         """
-        Estimate head pose (yaw, pitch, roll) using MediaPipe Face Mesh.
+        Estimate head pose (yaw, pitch, roll) using 5-point facial landmarks from MTCNN.
         
         Args:
-            frame_bgr: OpenCV BGR image frame.
+            landmarks_5: Array of shape [5, 2] containing coordinates.
+            w: Width of the frame.
+            h: Height of the frame.
             
         Returns:
             Tuple of:
             - Dict containing 'yaw', 'pitch', 'roll' (in degrees), or None if no face detected.
             - 2D landmark coordinates mapped on the face (for plotting), or None.
         """
-        h, w, _ = frame_bgr.shape
-        # Convert to RGB (MediaPipe requirement)
-        frame_rgb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
-        
-        results = self.face_mesh.process(frame_rgb)
-        
-        if not results.multi_face_landmarks:
+        if landmarks_5 is None or len(landmarks_5) < 5:
             return None, None
             
-        # Get landmarks for the first face detected
-        face_landmarks = results.multi_face_landmarks[0]
-        
-        # Extract indices:
-        # Nose: 1, Chin: 152, Left Eye Corner: 33, Right Eye Corner: 263, Left Mouth: 61, Right Mouth: 291
-        indices = [1, 152, 33, 263, 61, 291]
-        
-        image_points = []
-        for idx in indices:
-            lm = face_landmarks.landmark[idx]
-            image_points.append([lm.x * w, lm.y * h])
-            
-        image_points = np.array(image_points, dtype="double")
+        # Ensure we have double/float type for cv2.solvePnP
+        image_points = np.array(landmarks_5, dtype="double")
         
         # Camera intrinsic parameters
         focal_length = w
@@ -84,7 +63,7 @@ class ExamProctor:
         # Assuming no lens distortion
         dist_coeffs = np.zeros((4, 1))
         
-        # Solve PNP
+        # Solve PNP using 5 keypoints
         success, rotation_vector, translation_vector = cv2.solvePnP(
             self.model_points, 
             image_points, 
@@ -99,9 +78,7 @@ class ExamProctor:
         # Get rotation matrix
         rotation_matrix, _ = cv2.Rodrigues(rotation_vector)
         
-        # Calculate Euler angles
-        # pitch: vertical angle, yaw: horizontal rotation, roll: tilt
-        # We handle math safely
+        # Calculate Euler angles (pitch, yaw, roll)
         sy = np.sqrt(rotation_matrix[0,0]**2 + rotation_matrix[1,0]**2)
         singular = sy < 1e-6
         
@@ -119,19 +96,14 @@ class ExamProctor:
         yaw = np.degrees(y)
         roll = np.degrees(z)
         
-        # Map values to human intuitive directions:
-        # Standard: looking center has yaw ~ 0, looking left (subject's right) increases yaw.
-        # Let's adjust coordinate orientation if necessary. Usually direct degrees is fine.
+        # Format pose data
         pose_data = {
             "yaw": round(yaw, 2),
             "pitch": round(pitch, 2),
             "roll": round(roll, 2)
         }
         
-        # Convert landmarks to pixel array for drawing
-        landmarks_px = np.array([[lm.x * w, lm.y * h] for lm in face_landmarks.landmark])
-        
-        return pose_data, landmarks_px
+        return pose_data, image_points
 
     def update_proctoring_status(
         self, 
@@ -144,12 +116,6 @@ class ExamProctor:
     ) -> Tuple[str, Optional[str], float]:
         """
         Update and return proctoring status, violation warning messages, and violation duration.
-        
-        Returns:
-            Tuple of:
-            - status: "GREEN", "YELLOW", or "RED".
-            - violation_msg: A text message explaining the violation, or None.
-            - duration: The duration in seconds of the current active violation.
         """
         current_time = time.time()
         
@@ -174,18 +140,15 @@ class ExamProctor:
         yaw = pose_data["yaw"]
         pitch = pose_data["pitch"]
         
-        # Check if looking away:
-        # Yaw > threshold -> looking right. Yaw < -threshold -> looking left.
-        # Pitch > threshold -> looking up. Pitch < threshold -> looking too far down.
         is_looking_away = False
         violation_type = None
         
         if yaw > yaw_threshold:
             is_looking_away = True
-            violation_type = "Looking Left"  # From webcam view
+            violation_type = "Looking Left"  # From webcam view perspective
         elif yaw < -yaw_threshold:
             is_looking_away = True
-            violation_type = "Looking Right" # From webcam view
+            violation_type = "Looking Right" # From webcam view perspective
         elif pitch > pitch_up_threshold:
             is_looking_away = True
             violation_type = "Looking Up/Around"
@@ -221,7 +184,7 @@ class ExamProctor:
         violation_msg: Optional[str]
     ) -> np.ndarray:
         """
-        Draw bounding boxes, landmarks, status banners, and head direction indicators on the frame.
+        Draw visual indicators on the frame.
         """
         overlay = frame.copy()
         h, w, _ = frame.shape
@@ -234,7 +197,7 @@ class ExamProctor:
         else:
             color = (0, 0, 255)      # Red
             
-        # Draw status text at the top
+        # Draw status text banner at the top
         cv2.rectangle(overlay, (0, 0), (w, 50), (30, 30, 30), -1)
         status_text = f"PROCTORING STATUS: {status}"
         if violation_msg:
@@ -243,23 +206,23 @@ class ExamProctor:
         
         # Draw visual cues if landmarks are present
         if landmarks is not None and pose_data is not None:
-            # Draw specific points
-            # Nose
-            nose = tuple(landmarks[1].astype(int))
-            # Draw landmarks lightly
-            for pt in landmarks[[1, 152, 33, 263, 61, 291]]:
-                cv2.circle(overlay, tuple(pt.astype(int)), 3, color, -1)
+            # Draw landmarks (eyes, nose, mouth corners)
+            for pt in landmarks:
+                cv2.circle(overlay, tuple(pt.astype(int)), 4, color, -1)
                 
-            # Draw face boundary (approximation using forehead and chin)
-            left_eye = landmarks[33].astype(int)
-            right_eye = landmarks[263].astype(int)
-            chin = landmarks[152].astype(int)
+            # Nose tip is index 2 in MTCNN landmarks list: Left Eye (0), Right Eye (1), Nose (2)
+            nose = tuple(landmarks[2].astype(int))
             
-            # Simple box around face points
-            x_min = int(min(landmarks[:, 0]))
-            y_min = int(min(landmarks[:, 1]))
-            x_max = int(max(landmarks[:, 0]))
-            y_max = int(max(landmarks[:, 1]))
+            # Simple box around landmarks
+            x_min = int(min(landmarks[:, 0])) - 30
+            y_min = int(min(landmarks[:, 1])) - 30
+            x_max = int(max(landmarks[:, 0])) + 30
+            y_max = int(max(landmarks[:, 1])) + 30
+            
+            # Clamp boundaries
+            x_min, y_min = max(0, x_min), max(0, y_min)
+            x_max, y_max = min(w, x_max), min(h, y_max)
+            
             cv2.rectangle(overlay, (x_min, y_min), (x_max, y_max), color, 2)
             
             # Draw nose pointer (direction line)
@@ -267,7 +230,6 @@ class ExamProctor:
             yaw_rad = np.radians(pose_data["yaw"])
             pitch_rad = np.radians(pose_data["pitch"])
             
-            # Simple vector projection
             length = 80
             dx = int(length * np.sin(yaw_rad))
             dy = int(-length * np.sin(pitch_rad))

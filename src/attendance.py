@@ -25,29 +25,30 @@ class FaceRecognizer:
         # InceptionResnetV1 for extracting 512-dimensional embeddings
         self.encoder = InceptionResnetV1(pretrained='vggface2', device=self.device).eval()
 
-    def get_face_embeddings(self, frame_bgr: np.ndarray) -> List[Tuple[np.ndarray, List[float]]]:
+    def get_face_embeddings(self, frame_bgr: np.ndarray) -> List[Tuple[np.ndarray, List[float], np.ndarray]]:
         """
-        Detect faces in the frame and generate 512-dimensional embeddings.
+        Detect faces in the frame, generate 512-dimensional embeddings, and return landmarks.
         
         Args:
             frame_bgr: The input image array in BGR format (OpenCV standard).
             
         Returns:
-            A list of tuples: (bounding_box_coords, embedding_list).
+            A list of tuples: (bounding_box_coords, embedding_list, landmarks_5).
             bounding_box_coords: Array of [x1, y1, x2, y2].
             embedding_list: 512 float values representing the face.
+            landmarks_5: Array of [5, 2] landmarks (eyes, nose, mouth corners).
         """
         # Convert BGR (OpenCV default) to RGB (PyTorch/PIL default) as per Color Space Consistency rule
         frame_rgb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
         
-        # Detect faces
-        boxes, _ = self.mtcnn.detect(frame_rgb)
+        # Detect faces with landmarks
+        boxes, _, landmarks = self.mtcnn.detect(frame_rgb, landmarks=True)
         
         if boxes is None or len(boxes) == 0:
             return []
             
         results = []
-        for box in boxes:
+        for i, box in enumerate(boxes):
             x1, y1, x2, y2 = [int(val) for val in box]
             # Boundary checks
             h, w, _ = frame_rgb.shape
@@ -76,7 +77,10 @@ class FaceRecognizer:
                 # InceptionResnetV1 outputs unit-normalized embeddings
                 embedding_np = embedding_tensor.squeeze().cpu().numpy()
                 
-            results.append((np.array([x1, y1, x2, y2]), embedding_np.tolist()))
+            # landmarks[i] is the [5, 2] array of landmarks for this face
+            face_landmarks = landmarks[i] if landmarks is not None else np.zeros((5, 2))
+                
+            results.append((np.array([x1, y1, x2, y2]), embedding_np.tolist(), face_landmarks))
             
         return results
 
