@@ -1,0 +1,23 @@
+# Virtual Environment
+.venv/
+venv/
+ENV/
+
+# Python caching
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.ipynb_checkpoints/
+
+# Project Data and Databases (local runs)
+data/database.db
+data/faces/*
+!data/faces/.gitkeep
+data/email_sent_log.json
+
+# IDEs and OS
+.vscode/
+.idea/
+Thumbs.db
+Desktop.ini

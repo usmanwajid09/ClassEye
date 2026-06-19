@@ -1,0 +1,8 @@
+numpy
+opencv-python
+streamlit
+mediapipe
+facenet-pytorch
+torch
+torchvision
+pytest
